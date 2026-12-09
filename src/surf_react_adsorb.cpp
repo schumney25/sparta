@@ -827,7 +827,7 @@ int SurfReactAdsorb::react(Particle::OnePart *&ip, int isurf, double *norm,
                      exp(-r->coeff[2]/twall_local);
 
     // --- End modifications --- //
-
+    int coeff_val = 1;
     if (r->style == ARRHENIUS) coeff_val = 3;
 
     switch (r->type) {
