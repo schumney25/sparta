@@ -17,6 +17,7 @@
 #include "string.h"
 #include "stdlib.h"
 #include "write_restart.h"
+#include "modify.h"
 #include "universe.h"
 #include "update.h"
 #include "domain.h"
@@ -46,7 +47,7 @@ enum{VERSION,SMALLINT,CELLINT,BIGINT,
      SPECIES,MIXTURE,GRID,SURF,
      PARTICLE_CUSTOM,GRID_CUSTOM,SURF_CUSTOM,
      MULTIPROC,PROCSPERFILE,PERPROC_GRID,PERPROC_SURF,
-     DT,TIME};    // new fields added after TIME
+     DT,TIME,FIX,FIELDFREQ};    // new fields added after FIELDFREQ
 
 enum{NOFIELD,CFIELD,PFIELD,GFIELD};             // update.cpp
 
@@ -82,7 +83,7 @@ void WriteRestart::command(int narg, char **arg)
 
   // check for multiproc output
 
-  if (strchr(arg[0],'%')) multiproc = nprocs;
+  if (strchr(file,'%')) multiproc = nprocs;
   else multiproc = 0;
 
   int mem_limit_flag = update->have_mem_limit();
@@ -185,8 +186,14 @@ void WriteRestart::multiproc_options(int multiproc_caller,
 
 void WriteRestart::write(char *file)
 {
-  if (update->have_mem_limit())
+  // write_less_memory() output can only be read back from multiproc files
+
+  if (update->have_mem_limit()) {
+    if (!multiproc)
+      error->all(FLERR,"Cannot (yet) use global mem/limit without "
+                 "% in restart file name");
     return write_less_memory(file);
+  }
 
   // open single restart file or base file for multiproc case
 
@@ -229,6 +236,11 @@ void WriteRestart::write(char *file)
     grid_params();
     surf_params();
   }
+
+  // global state of fixes that store it, all procs participate
+  // only written if such fixes exist
+
+  modify->write_restart(fp,FIX);
 
   // finish header info with multiproc setting
   // multiproc = # of procs which write restart files
@@ -415,6 +427,11 @@ void WriteRestart::write_less_memory(char *file)
     surf_params();
   }
 
+  // global state of fixes that store it, all procs participate
+  // only written if such fixes exist
+
+  modify->write_restart(fp,FIX);
+
   // finish header info with multiproc setting
   // multiproc = # of procs which write restart files
   // 0 for single file, else # of restart files
@@ -497,6 +514,7 @@ void WriteRestart::write_less_memory(char *file)
   int tmp,recv_size;
   MPI_Status status;
   MPI_Request request;
+  MPI_Request size_requests[2];
 
   if (filewriter) {
     bigint total_recv_size = 0;
@@ -539,8 +557,9 @@ void WriteRestart::write_less_memory(char *file)
 
   } else {
     bigint total_write_part = 0;
-    MPI_Isend(&send_size,1,MPI_SPARTA_BIGINT,fileproc,0,world,&request);
-    MPI_Isend(&my_npasses,1,MPI_INT,fileproc,0,world,&request);
+    MPI_Isend(&send_size,1,MPI_SPARTA_BIGINT,fileproc,0,world,
+              &size_requests[0]);
+    MPI_Isend(&my_npasses,1,MPI_INT,fileproc,0,world,&size_requests[1]);
     for (int i = 0; i < my_npasses; i++) {
       int n = 0;
       if (i == 0)
@@ -555,6 +574,8 @@ void WriteRestart::write_less_memory(char *file)
       MPI_Recv(&tmp,0,MPI_INT,fileproc,0,world,&status);
       MPI_Rsend(buf,n,MPI_CHAR,fileproc,0,world);
     }
+    MPI_Status size_statuses[2];
+    MPI_Waitall(2,size_requests,size_statuses);
   }
 
   // done if no surfs or surfs are implicit
@@ -639,7 +660,10 @@ void WriteRestart::header()
   write_int(FSTYLE,update->fstyle);
   if (update->fstyle == CFIELD) write_double_vec(FIELD,3,update->field);
   else if (update->fstyle == PFIELD) write_string(FIELDID,update->fieldID);
-  else if (update->fstyle == GFIELD) write_string(FIELDID,update->fieldID);
+  else if (update->fstyle == GFIELD) {
+    write_string(FIELDID,update->fieldID);
+    write_int(FIELDFREQ,update->fieldfreq);
+  }
 
   write_int(SURFS_IMPLICIT,surf->implicit);
   write_int(SURFS_DISTRIBUTED,surf->distributed);
